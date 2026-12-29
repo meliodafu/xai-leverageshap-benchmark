@@ -1,0 +1,547 @@
+\documentclass[10pt]{article}
+
+% -----------------------------------------------------------------------------
+% TMLR style configuration:
+% Place the official `tmlr.sty` (from https://github.com/JmlrOrg/tmlr-style-file)
+% in this directory and uncomment the line below (and comment out the fallback
+% geometry/font lines) to compile directly in official TMLR submission format.
+% \usepackage[accepted]{tmlr} % or \usepackage{tmlr} for anonymized review
+% -----------------------------------------------------------------------------
+\usepackage[letterpaper, margin=1.0in]{geometry}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath, amssymb}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{graphicx}
+\usepackage{subcaption}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{natbib}
+\usepackage{url}
+
+\graphicspath{{figures/}}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!60!black,
+  citecolor=blue!60!black,
+  urlcolor=blue!60!black
+}
+
+\title{Reproducing Leverage SHAP and Benchmarking It on Telecom Customer Churn}
+
+\author{Erwan \and Janvier \and Christ}
+
+\date{January 2027}
+
+\begin{document}
+
+\maketitle
+
+% =============================================================================
+% 1. ABSTRACT (<= 200 words)
+% =============================================================================
+\begin{abstract}
+We reproduce Leverage SHAP \citep{musco2025leverage}, a regression-based Shapley value estimator, using the authors' public repository (\url{https://github.com/rtealwitter/leverageshap}). We test three claims: lower error than the optimized Kernel SHAP at a budget of $10n$ model evaluations, across budgets from $5n$ to $160n$, and under noisy evaluations. The first two reproduce on five datasets, apart from ties when the budget covers all coalitions. The third reproduces partially: one dataset shows a tie at moderate noise. We then explain churn predictions of XGBoost and a neural network on the Iranian Churn dataset, comparing Leverage SHAP with Kernel SHAP, TreeSHAP, LIME, permutation importance, and PDP/ICE against exact Shapley values. Contrary to our hypothesis, Leverage SHAP shows no clear accuracy advantage over Kernel SHAP in this setting, though it runs faster. Global rankings from both are almost identical to the exact ones, while LIME agrees less. Frequency of use and complaints are the features the models rely on most.
+\end{abstract}
+
+% =============================================================================
+% 2. INTRODUCTION
+% =============================================================================
+\section{Introduction}
+
+Shapley values are widely used to explain machine learning predictions, but computing them exactly requires evaluating $2^n$ feature coalitions, where $n$ is the number of features. Kernel SHAP \citep{lundberg2017unified} approximates Shapley values via weighted regression on sampled coalitions. Leverage SHAP \citep{musco2025leverage} modifies how coalitions are sampled---using leverage scores, paired sampling, and sampling without replacement---and provides non-asymptotic theoretical guarantees. Verifying whether these improvements reproduce from the authors' code and transfer to a practical domain is important for practitioners choosing an explainer.
+
+Telecom customer churn is a meaningful testbed for this method. A retention team needs both individual explanations for at-risk customers and global insight across the customer base to decide which levers may reduce churn. Because the Iranian Churn dataset has only $n = 13$ features, exact Shapley values ($2^{13} = 8{,}192$ coalitions) can be enumerated for any model, enabling direct measurement of estimation error---including for a neural network where exact tree-based algorithms do not apply.
+
+% =============================================================================
+% 3. SCOPE
+% =============================================================================
+\section{Scope}
+
+\subsection{Reproduced Claims}
+We formulate three precise, testable claims from \citet{musco2025leverage}:
+\begin{itemize}
+  \item \textbf{Claim 1.} At a budget of $m = 10n$ model evaluations, Leverage SHAP achieves a lower mean relative squared $\ell_2$ error than the optimized Kernel SHAP implementation in the \texttt{shap} library.
+  \item \textbf{Claim 2.} This accuracy advantage holds across evaluation budgets from $5n$ to $160n$.
+  \item \textbf{Claim 3.} This accuracy advantage holds when Gaussian noise with standard deviation $\sigma \le 0.1$ is added to model evaluations.
+\end{itemize}
+
+\subsection{Benchmark Questions and Hypothesis}
+Our benchmark addresses two questions: (i) which explanation method is most faithful, stable, and computationally cheap on telecom churn models? and (ii) which features drive predicted churn for this stakeholder use case?
+
+\textbf{Hypothesis (stated before running the benchmark).} On Iranian Churn, we expect Leverage SHAP to be more accurate and more stable than Kernel SHAP at equal evaluation budget. The gap should be small at large budgets because 13 features yield only $8{,}192$ coalitions. TreeSHAP should remain better and faster on tree models, and LIME should agree less with exact Shapley values.
+
+% =============================================================================
+% 4. REPRODUCTION SETUP
+% =============================================================================
+\section{Reproduction Setup}
+
+\paragraph{Repository and commit.}
+We used the authors' official MIT-licensed repository at \url{https://github.com/rtealwitter/leverageshap} at commit \texttt{9702c2cc6386e13fca20b9caeb8747dedf253cef}. Our scripts \texttt{reproduce.py} (Claim~1) and \texttt{claims23.py} (Claims~2 and~3) call the authors' \texttt{leverageshap.estimators} dictionary directly.
+
+\paragraph{Environment and library versions.}
+Experiments ran on Windows (PowerShell), Python 3.14.3 (64-bit, \texttt{pythoncore-3.14-64}), with \texttt{numpy} 2.4.4, \texttt{pandas} 3.0.2, \texttt{scipy} 1.17.1, \texttt{scikit-learn} 1.8.0, \texttt{shap} 0.54.1, \texttt{xgboost} 2.0.3, and \texttt{lime} 0.2.0.1 (\texttt{joblib}, \texttt{matplotlib}, and \texttt{ucimlrepo} are also imported in the benchmark scripts; their exact versions were not recorded).
+
+\paragraph{Datasets.}
+We used five tabular datasets loaded via \texttt{leverageshap.load\_dataset} (backed by the \texttt{shap} library): \emph{California} ($n=8$), \emph{Diabetes} ($n=10$), \emph{Adult} ($n=12$), \emph{NHANES} ($n=79$), and \emph{Communities} ($n=101$). The original paper also evaluates \emph{IRIS}, \emph{Correlated}, and \emph{Independent}, which we did not run.
+
+\paragraph{Model, ground truth, seeds, and hyperparameters.}
+Following the paper, the explained model in both \texttt{reproduce.py} and \texttt{claims23.py} is \texttt{xgb.XGBRegressor(n\_estimators=100, max\_depth=4)} (no \texttt{random\_state} passed). Ground truth is \texttt{ls.estimators['Tree SHAP']} with a single mean baseline. We run 3 seed offsets (\texttt{0, 1, 2}) of \texttt{--runs 100} explained instances each, with per-run seed $s = \text{offset} \times 100{,}000 + \text{run} \times 100$ (so offset 0 matches the upstream repository's seeds). In \texttt{claims23.py}, Claim~2 sweeps budget multipliers $\{5, 10, 20, 40, 80, 160\}$ at $\sigma = 0.0$, and Claim~3 wraps the model with \texttt{ls.NoisyModel(model, sigma)} for $\sigma \in \{5\times 10^{-4}, 10^{-3}, 5\times 10^{-3}, 10^{-2}, 5\times 10^{-2}, 0.1, 0.5, 1.0\}$ at budget $10n$; \texttt{np.random.seed(s + 1)} is called before each estimator evaluation. However, neither \texttt{reproduce.py} nor \texttt{claims23.py} passes Leverage SHAP's own \texttt{random\_state} argument, so Leverage SHAP sampling is not fixed by those seeds. A full summary of hyperparameters (marking paper settings vs.\ team/default choices) is given in Appendix~\ref{app:hyperparams}.
+
+\paragraph{Compute used.}
+CPU only on Windows; no GPU was used.
+
+% =============================================================================
+% 5. BENCHMARK SETUP
+% =============================================================================
+\section{Benchmark Setup}
+
+\subsection{Domain, Dataset, Preprocessing, and Stakeholder Question}
+We study the \textbf{business} domain using the public \textbf{Iranian Churn} dataset \citep[UCI Machine Learning Repository, ID 563;][]{iranian_churn}. The raw dataset contains 3{,}150 customers, 13 features, and 0 missing values, with a churn rate of 15.7\% before deduplication. The 13 features are: \emph{Call Failure}, \emph{Complains}, \emph{Subscription Length}, \emph{Charge Amount}, \emph{Seconds of Use}, \emph{Frequency of use}, \emph{Frequency of SMS}, \emph{Distinct Called Numbers}, \emph{Age Group}, \emph{Tariff Plan}, \emph{Status}, \emph{Age}, and \emph{Customer Value}. We removed 300 duplicated rows (\texttt{train.py --dedup}) to prevent train--test leakage, leaving 2{,}850 rows. We use a stratified 80/20 train--test split repeated over seeds \texttt{0, 1, 2, 3, 4}.
+
+\textbf{Stakeholder question:} \emph{Which levers would reduce customer churn for a telecom operator?}
+
+\subsection{Models Explained and Predictive Performance}
+In \texttt{train.py}, we train two distinct model families with \texttt{random\_state=seed}, both wrapped via a \texttt{Proba} interface outputting $P(\text{churn})$:
+\begin{itemize}
+  \item \textbf{XGBoost:} \texttt{XGBClassifier(n\_estimators=100, max\_depth=4, random\_state=seed)}.
+  \item \textbf{Neural network (MLP):} \texttt{StandardScaler()} followed by \texttt{MLPClassifier(hidden\_layer\_sizes=(64, 32), max\_iter=1000, random\_state=seed)}.
+\end{itemize}
+Table~\ref{tab:model_perf} reports test-set performance across the 5 seeds after deduplication (and on the raw dataset for reference; see Appendix~\ref{app:dedup}).
+
+\begin{table}[h]
+\centering
+\caption{Test performance on Iranian Churn (mean $\pm$ std over 5 seeds: \texttt{0..4}). Primary benchmark uses deduplicated data (2{,}850 rows).}
+\label{tab:model_perf}
+\begin{tabular}{llccc}
+\toprule
+Dataset version & Model & AUC & F1 & Balanced accuracy \\
+\midrule
+Deduplicated (2{,}850 rows) & XGBoost        & $0.987 \pm 0.004$ & $0.870 \pm 0.023$ & $0.915 \pm 0.020$ \\
+Deduplicated (2{,}850 rows) & Neural network & $0.988 \pm 0.004$ & $0.881 \pm 0.005$ & $0.926 \pm 0.016$ \\
+\midrule
+Raw (3{,}150 rows, ref.)    & XGBoost        & $0.986 \pm 0.005$ & $0.859 \pm 0.030$ & $0.907 \pm 0.028$ \\
+Raw (3{,}150 rows, ref.)    & Neural network & $0.986 \pm 0.006$ & $0.854 \pm 0.027$ & $0.899 \pm 0.026$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Methods Compared}
+In \texttt{benchmark.py}, the baseline vector for all local Shapley estimators is the training-set mean, and exact Shapley values enumerate all $2^{13} = 8{,}192$ coalitions. Unlike \texttt{reproduce.py}, \texttt{benchmark.py} \emph{does} pass \texttt{random\_state=s} explicitly to Leverage SHAP (line~61) and sets \texttt{np.random.seed(s)} before calling Kernel SHAP (line~59).
+\begin{itemize}
+  \item \textbf{Leverage SHAP} \citep{musco2025leverage}: budget $m = 10n = 130$ evaluations, \texttt{random\_state=s}.
+  \item \textbf{Kernel SHAP} \citep{lundberg2017unified}: \texttt{Optimized Kernel SHAP} from \texttt{leverageshap}, budget $m = 10n = 130$ evaluations.
+  \item \textbf{TreeSHAP} \citep{lundberg2020local}: XGBoost only, \texttt{shap.TreeExplainer} with \texttt{feature\_perturbation='interventional'} and \texttt{model\_output='probability'}.
+  \item \textbf{LIME} \citep{ribeiro2016should}: \texttt{LimeTabularExplainer} in \texttt{mode='regression'} with \texttt{discretize\_continuous=False} and \texttt{random\_state=seed} (library defaults for sample count and kernel width; \texttt{lime.random\_state.seed(s)} per call). Coefficients are converted to contributions relative to the mean customer via $\text{coef}_i \times (x_i - \mu_i) / (\sigma_i + 10^{-12})$.
+  \item \textbf{Permutation importance} \citep{breiman2001random}: global method measured as AUC drop on \texttt{X\_test, y\_test} over 10 repeats using \texttt{np.random.default\_rng(seed)}.
+  \item \textbf{PDP and ICE} \citep{friedman2001greedy,goldstein2015peeking}: evaluated on 100 test customers from seed~0 (\texttt{random\_state=0}) across a 30-point quantile grid for the top 4 features ranked by exact global importance (mean $|\phi|$).
+\end{itemize}
+To compare local methods fairly with global permutation importance, we aggregate local attributions using the mean absolute value $|\phi_j|$ per feature before computing Spearman rank correlations.
+
+\subsection{Evaluation Metrics}
+For each outer seed $0..4$, 50 test customers are drawn without replacement using \texttt{np.random.default\_rng(seed)}. Explainer calls use seed $s = 1000 + j$ (main and perturbed), $s = 9000 + j$ (alternate seed for stability), and $s = 1$ (memory warmup, Figure~6, and planted feature test):
+\begin{itemize}
+  \item \textbf{Relative error (vs.\ exact):} relative \textbf{squared} $\ell_2$ error, $\|\hat{\phi} - \phi\|_2^2 / (\|\phi\|_2^2 + 10^{-12})$, reported as both median (across all customer--seed pairs) and mean of per-seed means. Note that this squared ratio explains why large attribution errors (such as LIME on XGBoost) produce values in the hundreds or thousands.
+  \item \textbf{Faithfulness (deletion / insertion):} $|f(x) - f(x')|$ after replacing (deletion) or keeping (insertion) the top-$k$ features ranked by $|\phi|$ (stable sort), averaged over $k = 1,\dots,n$. Higher deletion and lower insertion indicate better faithfulness.
+  \item \textbf{Stability:} unsquared relative $\ell_2$ change $\|\phi - \phi'\|_2 / (\|\phi\|_2 + 10^{-12})$ (i) between seeds $1000+j$ and $9000+j$, and (ii) under Gaussian input noise of $1\%$ of each continuous feature's standard deviation (continuous defined as $>10$ unique values in training data).
+  \item \textbf{Agreement:} Spearman rank correlation between $|\phi|$ and $|\phi_{\text{exact}}|$ (\texttt{spearmanr}), top-3 feature overlap by $|\phi|$, and pairwise Spearman correlation of global importances.
+  \item \textbf{Complexity:} minimum number of features needed to reach 90\% of total $|\phi|$.
+  \item \textbf{Cost:} wall-clock time via \texttt{time.perf\_counter()} and peak Python-tracked memory (\texttt{tracemalloc.get\_traced\_memory()[1] / 1e6}) on a single warmup call per seed and method.
+  \item \textbf{Ground-truth recovery (planted feature):} a synthetic feature \texttt{plantee} $\sim \mathcal{N}(0, 1)$ forces $y=1$ whenever \texttt{plantee} $> 1.0$ (seed~0, models cloned and retrained, evaluated on the first 30 test customers with \texttt{plantee} $> 1.0$); we record mean rank and rank-1 share.
+  \item \textbf{Domain plausibility:} qualitative consistency with telecom retention logic.
+\end{itemize}
+
+% =============================================================================
+% 6. RESULTS
+% =============================================================================
+\section{Results}
+
+\subsection{Reproduction Results}
+
+\paragraph{Claim 1 ($m = 10n$).}
+Table~\ref{tab:claim1} compares the paper's Table~1 values against our aggregated reproduction results (mean $\pm$ std over 3 seed sets). Error ratios are computed as $\text{Leverage error} / \text{Kernel error}$ (values below 1 favor Leverage SHAP). \textbf{Claim 1 is reproduced on all five tested datasets.} Full per-seed results (\texttt{reproduce.py --seed 0, 1, 2}) are documented in Appendix~\ref{app:claim1_seeds}; they confirm the same ordering and ratios with minor run-to-run variation due to unseeded Leverage SHAP and \texttt{XGBRegressor} calls in \texttt{reproduce.py}.
+
+\begin{table}[h]
+\centering
+\caption{Claim 1 reproduction ($m = 10n$, mean relative squared $\ell_2$ error). Ratio = Leverage / Kernel (below 1 favors Leverage). Paper ratios are computed from Table~1 of \citet{musco2025leverage}.}
+\label{tab:claim1}
+\small
+\begin{tabular}{lcccccc}
+\toprule
+& \multicolumn{3}{c}{Paper} & \multicolumn{3}{c}{Ours (mean $\pm$ std over 3 seeds)} \\
+\cmidrule(lr){2-4} \cmidrule(lr){5-7}
+Dataset & Leverage & Kernel & Ratio & Leverage & Kernel & Ratio \\
+\midrule
+California ($n=8$)   & 0.000249 & 0.00301 & 0.08 & $0.000314 \pm 0.0000983$ & $0.00364 \pm 0.000118$ & 0.09 \\
+Diabetes ($n=10$)    & 0.00227  & 0.00791 & 0.29 & $0.00256 \pm 0.000364$   & $0.0098 \pm 0.00101$   & 0.26 \\
+Adult ($n=12$)       & 0.00416  & 0.0104  & 0.40 & $0.00518 \pm 0.00132$    & $0.0139 \pm 0.00266$   & 0.37 \\
+NHANES ($n=79$)      & 0.00505  & 0.00713 & 0.71 & $0.00406 \pm 0.000574$   & $0.00648 \pm 0.000813$ & 0.63 \\
+Communities ($n=101$)& 0.0139   & 0.0231  & 0.60 & $0.0129 \pm 0.00059$     & $0.022 \pm 0.00142$    & 0.59 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Claim 2 (budgets $5n$ to $160n$).}
+Table~\ref{tab:claim2} and Figure~\ref{fig:budget} show the error ratio across evaluation budgets from $5n$ to $160n$. \textbf{Claim 2 is reproduced.} Ratios equal to $1.00$ occur when the evaluation budget exceeds the total number of coalitions, so both methods become essentially exact.
+
+\begin{table}[h]
+\centering
+\caption{Claim 2 reproduction: error ratio (Leverage / Kernel) by evaluation budget.}
+\label{tab:claim2}
+\begin{tabular}{lcccccc}
+\toprule
+Dataset & $5n$ & $10n$ & $20n$ & $40n$ & $80n$ & $160n$ \\
+\midrule
+Adult       & 0.43 & 0.37 & 0.42 & 0.41 & 0.33 & 0.27 \\
+California  & 0.12 & 0.09 & 0.06 & 1.00 & 1.00 & 1.00 \\
+Communities & 0.59 & 0.59 & 0.62 & 0.66 & 0.67 & 0.68 \\
+Diabetes    & 0.39 & 0.26 & 0.28 & 0.21 & 0.11 & 1.00 \\
+NHANES      & 0.65 & 0.63 & 0.73 & 0.73 & 0.75 & 0.75 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\textwidth]{fig1_error_vs_budget.jpeg}
+\caption{Relative squared $\ell_2$ error against evaluation budget ($5n$ to $160n$) on the five reproduction datasets (Claim 2).}
+\label{fig:budget}
+\end{figure}
+
+\paragraph{Claim 3 (noisy evaluations, $\sigma \le 0.1$).}
+Table~\ref{tab:claim3} and Figure~\ref{fig:noise} report error ratios across noise levels $\sigma \in \{0.0005, \dots, 1\}$. \textbf{Claim 3 is partially reproduced.} It holds on four datasets for $\sigma \le 0.1$. On \emph{Adult}, the two methods tie at $\sigma = 0.05$ ($1.03 \pm 0.22$ vs.\ $1.02 \pm 0.32$) and $\sigma = 0.1$ ($4.22 \pm 1.28$ vs.\ $4.08 \pm 1.31$); the differences are far smaller than the variation across seeds. Moreover, a relative error of 1 or more indicates that neither estimate is informative in that regime. Outside the claimed range ($\sigma \ge 0.5$), mean errors favor Kernel SHAP on \emph{California} and \emph{NHANES}, with large variation on \emph{California}.
+
+\begin{table}[h]
+\centering
+\caption{Claim 3 reproduction: error ratio (Leverage / Kernel) by Gaussian noise level $\sigma$ at $m = 10n$.}
+\label{tab:claim3}
+\begin{tabular}{lcccccccc}
+\toprule
+Dataset & .0005 & .001 & .005 & .01 & .05 & .1 & .5 & 1 \\
+\midrule
+Adult       & 0.46 & 0.48 & 0.72 & 0.95 & 1.02 & 1.03 & 0.99 & 0.94 \\
+California  & 0.08 & 0.09 & 0.09 & 0.11 & 0.50 & 0.93 & 1.49 & 1.34 \\
+Communities & 0.60 & 0.61 & 0.61 & 0.58 & 0.60 & 0.59 & 0.61 & 0.61 \\
+Diabetes    & 0.28 & 0.25 & 0.25 & 0.27 & 0.26 & 0.26 & 0.28 & 0.29 \\
+NHANES      & 0.60 & 0.62 & 0.61 & 0.61 & 0.60 & 0.68 & 1.10 & 1.27 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\textwidth]{fig2_error_vs_noise.jpeg}
+\caption{Relative squared $\ell_2$ error against Gaussian noise level $\sigma$ at $m = 10n$ (Claim 3).}
+\label{fig:noise}
+\end{figure}
+
+\subsection{Benchmark Results}
+
+Table~\ref{tab:benchmark} summarizes all local benchmark metrics for both the neural network (NN) and XGBoost (XGB). Mean relative squared errors are heavily inflated by customers whose exact attributions are close to zero, so we rely primarily on medians.
+
+\begin{table}[h]
+\centering
+\caption{Iranian Churn benchmark results (mean $\pm$ std over 5 seeds; median error over all evaluated customers; runtime reported as mean across seeds). NN = neural network, XGB = XGBoost.}
+\label{tab:benchmark}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lccccccc}
+\toprule
+& \multicolumn{3}{c}{Neural Network (NN)} & \multicolumn{4}{c}{XGBoost (XGB)} \\
+\cmidrule(lr){2-4} \cmidrule(lr){5-8}
+Metric & Kernel & LIME & Leverage & Kernel & LIME & Leverage & TreeSHAP \\
+\midrule
+Error (median)        & 0.135             & 0.661            & 0.146             & 0.034             & 9.28             & 0.037             & 0.278             \\
+Error (mean)          & $0.422 \pm 0.343$ & $6906 \pm 15275$ & $0.391 \pm 0.237$ & $0.076 \pm 0.015$ & $783 \pm 538$    & $0.073 \pm 0.026$ & $0.351 \pm 0.060$ \\
+Deletion (AUC)        & $0.177 \pm 0.038$ & $0.170 \pm 0.039$& $0.176 \pm 0.039$ & $0.172 \pm 0.028$ & $0.161 \pm 0.029$& $0.172 \pm 0.028$ & $0.168 \pm 0.030$ \\
+Insertion (AUC)       & $0.092 \pm 0.010$ & $0.117 \pm 0.026$& $0.088 \pm 0.008$ & $0.032 \pm 0.006$ & $0.054 \pm 0.006$& $0.031 \pm 0.006$ & $0.036 \pm 0.009$ \\
+Instability (seeds)   & $0.98 \pm 0.96$   & $0.10 \pm 0.02$  & $0.86 \pm 0.37$   & $0.32 \pm 0.02$   & $0.19 \pm 0.01$  & $0.33 \pm 0.03$   & $0.00 \pm 0.00$   \\
+Instability (perturb.)& $0.024 \pm 0.002$ & $0.011 \pm 0.001$& $0.027 \pm 0.003$ & $0.205 \pm 0.037$ & $0.013 \pm 0.001$& $0.216 \pm 0.034$ & $0.245 \pm 0.047$ \\
+Spearman (local)      & $0.68 \pm 0.06$   & $0.69 \pm 0.08$  & $0.67 \pm 0.05$   & $0.84 \pm 0.00$   & $0.56 \pm 0.06$  & $0.85 \pm 0.01$   & $0.97 \pm 0.00$   \\
+Top-3 overlap         & $0.74 \pm 0.03$   & $0.66 \pm 0.07$  & $0.72 \pm 0.04$   & $0.93 \pm 0.01$   & $0.53 \pm 0.04$  & $0.92 \pm 0.03$   & $0.88 \pm 0.01$   \\
+Features for 90\%     & $8.5 \pm 0.2$     & $7.6 \pm 0.2$    & $8.4 \pm 0.2$     & $6.8 \pm 0.1$     & $6.6 \pm 0.4$    & $6.7 \pm 0.1$     & $5.1 \pm 0.2$     \\
+Seconds ($\times 10^{-3}$) & 7.01         & 9.63             & 5.04              & 12.21             & 12.65            & 9.34              & 0.147             \\
+Memory (MB)           & $0.228 \pm 0.000$ & $6.487 \pm 0.000$& $0.199 \pm 0.000$ & $0.111 \pm 0.005$ & $3.377 \pm 0.001$& $0.078 \pm 0.005$ & $0.002 \pm 0.000$ \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+Table~\ref{tab:planted} presents the \textbf{planted feature recovery} results (seed~0, 30 positive test customers). Every method ranked the planted feature first in all 30/30 cases on XGBoost, and in 30/30 (Leverage SHAP, Permutation) or 29/30 (KernelSHAP, LIME) cases on the neural network, so this test does not separate them strongly.
+
+\begin{table}[h]
+\centering
+\caption{Planted feature recovery test (seed~0, 30 positive customers with \texttt{plantee} $> 1.0$).}
+\label{tab:planted}
+\begin{tabular}{llcc}
+\toprule
+Model & Method & Mean rank & Rank-1 share \\
+\midrule
+XGBoost        & Leverage SHAP        & 1.000000 & 1.000000 \\
+XGBoost        & KernelSHAP           & 1.000000 & 1.000000 \\
+XGBoost        & LIME                 & 1.000000 & 1.000000 \\
+XGBoost        & TreeSHAP             & 1.000000 & 1.000000 \\
+XGBoost        & Permutation (global) & 1.000000 & 1.000000 \\
+\midrule
+Neural network & Leverage SHAP        & 1.000000 & 1.000000 \\
+Neural network & KernelSHAP           & 1.033333 & 0.966667 \\
+Neural network & LIME                 & 1.033333 & 0.966667 \\
+Neural network & Permutation (global) & 1.000000 & 1.000000 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:global_spearman} reports the Spearman correlation between each method's global feature importance ranking (mean $|\phi|$ for local methods, AUC drop for permutation importance) and the exact Shapley global ranking. Figure~\ref{fig:del_ins} displays the deletion and insertion curves, Figure~\ref{fig:pdp} shows PDP and ICE plots for the top four features, Figure~\ref{fig:agreement} shows the full pairwise global agreement matrices (values also tabulated in Appendix~\ref{app:matrix}), and Figure~\ref{fig:examples} shows local explanations for five randomly drawn customers (IDs 30, 336, 8, 518, and 386 visible for XGBoost).
+
+\begin{table}[h]
+\centering
+\caption{Spearman correlation of global importances (mean $|\phi|$ for local explainers) with exact Shapley values.}
+\label{tab:global_spearman}
+\begin{tabular}{lccccc}
+\toprule
+Model & Leverage SHAP & Kernel SHAP & TreeSHAP & Permutation & LIME \\
+\midrule
+XGBoost        & 0.99 & 1.00 & 0.94 & 0.84 & 0.69 \\
+Neural network & 0.99 & 1.00 & --   & 0.93 & 0.79 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.95\textwidth]{fig3_deletion_insertion.jpeg}
+\caption{Deletion (top, higher is better) and insertion (bottom, lower is better) curves for XGBoost (left) and the neural network (right).}
+\label{fig:del_ins}
+\end{figure}
+
+\begin{figure}[h]
+\centering
+\begin{subfigure}[b]{\textwidth}
+  \centering
+  \includegraphics[width=\textwidth]{figure_F4_0.png}
+  \caption{XGBoost top four features: \emph{Frequency of use}, \emph{Complains}, \emph{Seconds of Use}, \emph{Status}.}
+\end{subfigure}
+\vspace{0.2cm}
+\begin{subfigure}[b]{\textwidth}
+  \centering
+  \includegraphics[width=\textwidth]{figure_F4_1.png}
+  \caption{Neural network top four features: \emph{Frequency of use}, \emph{Complains}, \emph{Age Group}, \emph{Seconds of Use}.}
+\end{subfigure}
+\caption{PDP (black) and ICE (grey) for the top four features ranked by exact global importance (mean $|\phi|$), computed on 100 test customers from seed~0.}
+\label{fig:pdp}
+\end{figure}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\textwidth]{fig5_agreement_matrix.png}
+\caption{Pairwise Spearman correlation matrices between global feature importance rankings for XGBoost (left) and the neural network (right).}
+\label{fig:agreement}
+\end{figure}
+
+\begin{figure}[h]
+\centering
+\begin{subfigure}[b]{\textwidth}
+  \centering
+  \includegraphics[width=\textwidth]{figure_F6_0.png}
+  \caption{XGBoost explanations (Leverage SHAP, KernelSHAP, LIME, TreeSHAP).}
+\end{subfigure}
+\vspace{0.2cm}
+\begin{subfigure}[b]{\textwidth}
+  \centering
+  \includegraphics[width=\textwidth]{figure_F6_1.png}
+  \caption{Neural network explanations (Leverage SHAP, KernelSHAP, LIME).}
+\end{subfigure}
+\caption{Local explanations for five randomly drawn test customers (IDs 30, 336, 8, 518, and 386; seed~0, selection RNG~123).}
+\label{fig:examples}
+\end{figure}
+
+% =============================================================================
+% 7. DISCUSSION
+% =============================================================================
+\section{Discussion}
+\label{sec:discussion}
+
+\paragraph{Claims.}
+What we showed: the authors' reported accuracy advantage reproduces in their benchmark setting (Claim~1 holds on all five datasets; Claim~2 holds up to budget saturation; Claim~3 holds on four of five datasets for $\sigma \le 0.1$, with a tie on \emph{Adult} at $\sigma = 0.05$ and $0.1$). On our Iranian Churn benchmark, this accuracy advantage does \emph{not} clearly transfer: medians slightly favor Kernel SHAP (0.135 vs.\ 0.146 on NN; 0.034 vs.\ 0.037 on XGB), whereas means slightly favor Leverage SHAP (0.391 vs.\ 0.422 on NN; 0.073 vs.\ 0.076 on XGB), and the differences in mean error are smaller than the standard deviation across seeds. The consistent difference is runtime: in our benchmark runs, Leverage SHAP ran \textbf{28.1\% faster} on NN (5.04 vs.\ 7.01\,ms) and \textbf{23.5\% faster} on XGB (9.34 vs.\ 12.21\,ms).
+
+What we suspect (not isolated experimentally): differences between the reproduction and the churn benchmark include explaining predicted \emph{probabilities} of a binary classifier rather than the paper's setting, as well as the different dataset. Isolating these causes is left for future work.
+
+\paragraph{Hypothesis.}
+The first part of our hypothesis (Leverage SHAP more accurate and more stable than Kernel SHAP on Iranian Churn) is \textbf{not supported}. The second part is \textbf{partly supported}: TreeSHAP achieves the best per-customer ranking (Spearman 0.97), is deterministic across seeds ($0.00 \pm 0.00$), and is orders of magnitude faster (0.147\,ms), but it is \emph{not} exact in probability space (median squared relative error 0.278) because its probability output relies on a rescaling approximation. The third part (LIME agrees less with exact values) is \textbf{supported mainly on XGBoost} (local Spearman 0.56, global 0.69, median error 9.28); on the neural network, LIME matches the local Spearman correlation of the Shapley samplers (0.69) but has much worse relative error (median 0.661) and global correlation (0.79). Notably, LIME exhibits the lowest instability across seeds and perturbations, illustrating that stability alone is not a sufficient quality criterion: LIME is stable yet unfaithful.
+
+\paragraph{Stakeholders.}
+Frequency of use ranks first for both models (mean $|\phi| = 0.075$ for XGBoost, $0.156$ for the neural network), followed by complaints ($0.052$ and $0.079$, respectively). This suggests monitoring customers with declining or low usage and resolving complaints quickly. Charge amount and tariff plan contribute little, so these models provide no support for a price-based retention lever. In the neural network, average predicted risk rises with seconds of use (Figure~\ref{fig:pdp}b), while in XGBoost it is non-monotonic (Figure~\ref{fig:pdp}a); ICE curves diverge strongly in both models, and correlation with frequency of use may make these PDPs unreliable (suspected effect, not proven causally). Status~2 (non-active) is associated with higher predicted churn risk in XGBoost, which serves as a warning indicator rather than an actionable lever.
+
+For randomly drawn customers 8 and 30 (Figure~\ref{fig:examples}), Shapley attributions are close to zero in both models while LIME produces noticeably large bars (e.g., on the neural network, roughly $-0.31$ on \emph{Frequency of use} for client~30 and $-0.15$ on \emph{Frequency of SMS} for client~8; on XGBoost, roughly $-0.075$ on \emph{Frequency of use} for client~30 and $-0.05$ on \emph{Customer Value} for client~8), visually illustrating why LIME's relative squared error is so high. Given only 13 features, we recommend computing \textbf{exact Shapley values} for individual customer decisions, since sampling at budget $10n$ remains unstable on the neural network (seed instability $0.86$--$0.98$).
+
+\paragraph{Fairness, bias, and potential misuse.}
+\emph{Age} and \emph{Age Group} are not actionable features, and targeting customers based on them may be discriminatory. Notably, \emph{Age Group} ranks among the neural network's top four features by exact global importance (Figure~\ref{fig:pdp}b, where average predicted churn risk drops from $\sim$0.35 at group~1 to near 0 at group~5, and drives large individual attributions on client~336 in Figure~\ref{fig:examples}b). Explanations describe model behavior rather than causal mechanisms; they do not prove that altering usage would actually reduce churn. Conversely, an operator could misuse churn risk explanations to neglect customers deemed unprofitable rather than assist them. Finally, the dataset reflects a single Iranian telecom operator over one year and may not generalize to other regions or periods. These results must not be treated as commercial, financial, or legal advice. As an interesting technical artifact, XGBoost never uses \emph{Age} or \emph{Tariff Plan} (exact Shapley value $0$), yet both Leverage SHAP and Kernel SHAP assign them roughly $0.005$.
+
+% =============================================================================
+% 8. WHAT WAS EASY AND WHAT WAS DIFFICULT
+% =============================================================================
+\section{What Was Easy and What Was Difficult}
+
+\paragraph{Easy.}
+The Leverage SHAP estimators expose a simple interface and run comfortably on CPU without GPU acceleration.
+
+\paragraph{Difficult.}
+\begin{enumerate}
+  \item The upstream repository ships pre-computed result files in \texttt{output/}, and its benchmark script skips already-completed runs; these files must be removed before recomputing results.
+  \item Some paper-era estimators had been restored after an earlier simplification of the codebase.
+  \item Leverage SHAP uses its own internal random number generator, so seeding \texttt{numpy} alone does not fix its sampling randomness; its \texttt{random\_state} must be passed explicitly. In our code, \texttt{benchmark.py} passes \texttt{random\_state=s} (line~61), whereas \texttt{reproduce.py} (line~28) and \texttt{claims23.py} (line~41) omit it---and also omit \texttt{random\_state} on \texttt{xgb.XGBRegressor} (lines~22 and~31)---which explains minor batch-to-batch drift in reproduction runs.
+  \item Repository dependencies are mostly unpinned.
+  \item \emph{Additional upstream context:} in 2026, the authors opened a fix for Leverage SHAP instability at very small budgets ($\le 3n$) in the \texttt{shapiq} library (\url{https://github.com/mmschlk/shapiq/pull/603}). This regime was not tested in the present study.
+\end{enumerate}
+
+% =============================================================================
+% 9. COMMUNICATION WITH ORIGINAL AUTHORS
+% =============================================================================
+\section{Communication with Original Authors}
+
+No exchanges took place with the original authors.
+
+% =============================================================================
+% 10. CONCLUSION (one paragraph)
+% =============================================================================
+\section{Conclusion}
+
+Leverage SHAP's main claims reproduce using the authors' official code across five tabular datasets, with one partial tie on \emph{Adult} under moderate evaluation noise. On the 13-feature Iranian Churn benchmark, however, Leverage SHAP performs about as accurately as Kernel SHAP while running 24--28\% faster, and exact Shapley enumeration remains affordable and preferable for individual customer decisions due to sampling instability on the neural network. Across both models, frequency of use and complaints emerge as the primary predictive signals driving churn predictions, though these observational attributions should not be interpreted as causal retention levers.
+
+% =============================================================================
+% REQUIRED GROUND-RULE STATEMENTS
+% =============================================================================
+\section*{Author Contributions}
+All three team members contributed to code, analysis, and writing, and reviewed the final report and presentation together:
+\begin{itemize}
+  \item \textbf{Erwan:} Reproduction scripts (\texttt{reproduce.py}, \texttt{claims23.py}), repository packaging (\texttt{README.md}, \texttt{config.yaml}, \texttt{requirements.txt}); Sections~4 and~6.1.
+  \item \textbf{Janvier:} Data preprocessing, model training (\texttt{train.py}), and baseline explainer setup in \texttt{benchmark.py}; Sections~5.1, 5.2, and~5.3.
+  \item \textbf{Christ:} Evaluation metrics, statistical analysis, and figure generation in \texttt{benchmark.py}; Sections~2, 5.4, and~6.2.
+\end{itemize}
+
+\section*{Disclosure of AI Assistant Usage}
+AI assistants were used to make literature search more efficient when identifying candidate papers and related references. Every paper, venue, repository link, and claim retrieved was manually verified by the team against the original sources. All experimental numbers reported in this paper were produced by the team's own scripts, and the team takes full responsibility for all code, results, and text submitted.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+% =============================================================================
+% 11. APPENDIX
+% =============================================================================
+\appendix
+
+\section{Hyperparameters, Per-Seed Logs, and Additional Results}
+\label{app:hyperparams}
+
+Table~\ref{tab:hparams} summarizes the hyperparameters verified directly in \texttt{reproduce.py}, \texttt{claims23.py}, \texttt{train.py}, and \texttt{benchmark.py}, marking whether each setting comes from the original paper, team choice, or library default.
+
+\begin{table}[h]
+\centering
+\caption{Hyperparameters and experimental settings across all reproduction and benchmark scripts.}
+\label{tab:hparams}
+\small
+\begin{tabular}{lll}
+\toprule
+Component & Setting & Provenance \\
+\midrule
+XGBoost (reproduction) & \texttt{XGBRegressor(n\_estimators=100, max\_depth=4)} (no seed) & Paper \\
+Claims~2 \& 3 sweep (\texttt{claims23.py}) & Budgets $5n$--$160n$; \texttt{NoisyModel} $\sigma \in \{5\times10^{-4}\dots1\}$; \texttt{np.random.seed(s+1)} & Paper / team \\
+XGBoost (benchmark) & \texttt{XGBClassifier(n\_estimators=100, max\_depth=4, random\_state=seed)} & Team choice \\
+Neural network (MLP) & \texttt{StandardScaler()} + \texttt{MLPClassifier((64, 32), max\_iter=1000, random\_state=seed)} & Team choice \\
+Leverage / Kernel SHAP budget & $m = 10n$ (130 on Iranian Churn); sweep $5n$--$160n$ & Paper (repro); team (bench) \\
+LIME & \texttt{mode='regression'}, \texttt{discretize\_continuous=False}, defaults for samples/width & Mode: team; rest: defaults \\
+TreeSHAP (benchmark) & \texttt{feature\_perturbation='interventional'}, \texttt{model\_output='probability'} & Team choice \\
+Permutation importance & AUC drop on \texttt{X\_test, y\_test}, \texttt{repeats=10}, \texttt{default\_rng(seed)} & Team choice \\
+PDP / ICE & 100 test customers (seed~0), 30 quantile grid points & Team choice \\
+Train--test split & Stratified 80/20, seeds \texttt{0..4}, 300 duplicates removed & Team choice \\
+Customer sampling (bench) & 50 test customers/seed, \texttt{default\_rng(seed)} & Team choice \\
+Explainer seeds (bench) & Main/perturbed: \texttt{1000+j}; alt: \texttt{9000+j}; warmup/F6/planted: \texttt{1} & Team choice \\
+F6 random customer selection & \texttt{default\_rng(123).choice(len(X\_test), 5, replace=False)} & Team choice \\
+Planted feature test & \texttt{plantee}$\sim\mathcal{N}(0,1)$, $>1.0 \Rightarrow y=1$, seed~0, 30 positives & Team choice \\
+Input perturbation stability & $\mathcal{N}(0, 0.01\sigma)$ on features with $>10$ unique training values & Team choice \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Per-Seed Claim 1 Results}
+\label{app:claim1_seeds}
+Table~\ref{tab:claim1_raw} records the per-seed results from running \texttt{python reproduce.py . --seed \{0,1,2\}} (100 instances per seed offset). The arithmetic mean $\pm$ sample std across these three runs matches the ordering and ratios of Table~\ref{tab:claim1}, with slight numerical differences (e.g., California Leverage mean 0.000298 vs.\ 0.000314 in Table~\ref{tab:claim1}) attributable to separate runs without a fixed \texttt{random\_state} on Leverage SHAP and \texttt{XGBRegressor}.
+
+\begin{table}[h]
+\centering
+\caption{Per-seed Claim 1 results (\texttt{reproduce.py --seed 0, 1, 2}, mean relative squared $\ell_2$ error, with within-seed std and median in parentheses).}
+\label{tab:claim1_raw}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{llccccc}
+\toprule
+Dataset ($n$) & Method & Seed 0 mean (std / med) & Seed 1 mean (std / med) & Seed 2 mean (std / med) & 3-seed mean $\pm$ std & Ratio \\
+\midrule
+California (8)   & Leverage & 0.000271 (0.000345 / 0.000125) & 0.000387 (0.000772 / 0.000141) & 0.000237 (0.000339 / 0.000107) & $0.000298 \pm 0.0000786$ & \multirow{2}{*}{0.09} \\
+                 & Kernel   & 0.00317 (0.00319 / 0.00224)    & 0.00367 (0.00387 / 0.00271)    & 0.00354 (0.00511 / 0.00237)    & $0.00346 \pm 0.000259$   & \\
+Diabetes (10)    & Leverage & 0.00236 (0.00388 / 0.00101)    & 0.00255 (0.00400 / 0.00113)    & 0.00244 (0.00277 / 0.00170)    & $0.00245 \pm 0.0000954$  & \multirow{2}{*}{0.29} \\
+                 & Kernel   & 0.00777 (0.0163 / 0.00384)     & 0.00997 (0.0210 / 0.00393)     & 0.00785 (0.0100 / 0.00397)     & $0.00853 \pm 0.00125$    & \\
+Adult (12)       & Leverage & 0.00361 (0.00715 / 0.00103)    & 0.00696 (0.0202 / 0.000936)    & 0.00448 (0.0102 / 0.000946)    & $0.00502 \pm 0.00174$    & \multirow{2}{*}{0.36} \\
+                 & Kernel   & 0.0105 (0.0163 / 0.00520)      & 0.0151 (0.0375 / 0.00321)      & 0.0161 (0.0355 / 0.00397)      & $0.0139 \pm 0.00299$     & \\
+NHANES (79)      & Leverage & 0.00454 (0.00775 / 0.00243)    & 0.00363 (0.00542 / 0.00184)    & 0.00352 (0.00602 / 0.00150)    & $0.00390 \pm 0.000560$   & \multirow{2}{*}{0.61} \\
+                 & Kernel   & 0.00684 (0.0102 / 0.00336)     & 0.00581 (0.00772 / 0.00281)    & 0.00659 (0.0113 / 0.00235)     & $0.00641 \pm 0.000537$   & \\
+Communities (101)& Leverage & 0.0132 (0.0106 / 0.00909)      & 0.0128 (0.0110 / 0.00913)      & 0.0130 (0.0113 / 0.00937)      & $0.0130 \pm 0.000200$    & \multirow{2}{*}{0.58} \\
+                 & Kernel   & 0.0231 (0.0198 / 0.0157)       & 0.0209 (0.0181 / 0.0146)       & 0.0228 (0.0203 / 0.0164)       & $0.0223 \pm 0.00119$     & \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsection{Note on Deduplication Impact}
+\label{app:dedup}
+As shown in Table~\ref{tab:model_perf} (from \texttt{train.py} with and without \texttt{--dedup}), removing the 300 duplicate rows slightly \emph{increased} mean test AUC, F1, and balanced accuracy for both models while reducing variance across seeds.
+
+\subsection{Full Pairwise Global Agreement Matrix Values}
+\label{app:matrix}
+Values transcribed directly from Figure~\ref{fig:agreement} (Spearman correlation between global importances):
+
+\begin{table}[h]
+\centering
+\caption{Pairwise Spearman correlations between global feature importance rankings (transcribed from Figure~\ref{fig:agreement}).}
+\label{tab:full_matrix}
+\small
+\begin{subtable}[t]{0.48\textwidth}
+\centering
+\caption{XGBoost}
+\begin{tabular}{lcccccc}
+\toprule
+& Exact & Ker & LIME & Lev & Perm & Tree \\
+\midrule
+Exact & 1.00 & 1.00 & 0.69 & 0.99 & 0.84 & 0.94 \\
+Ker   & 1.00 & 1.00 & 0.68 & 0.99 & 0.84 & 0.94 \\
+LIME  & 0.69 & 0.68 & 1.00 & 0.67 & 0.60 & 0.66 \\
+Lev   & 0.99 & 0.99 & 0.67 & 1.00 & 0.83 & 0.95 \\
+Perm  & 0.84 & 0.84 & 0.60 & 0.83 & 1.00 & 0.71 \\
+Tree  & 0.94 & 0.94 & 0.66 & 0.95 & 0.71 & 1.00 \\
+\bottomrule
+\end{tabular}
+\end{subtable}
+\hfill
+\begin{subtable}[t]{0.48\textwidth}
+\centering
+\caption{Neural Network}
+\begin{tabular}{lccccc}
+\toprule
+& Exact & Ker & LIME & Lev & Perm \\
+\midrule
+Exact & 1.00 & 1.00 & 0.79 & 0.99 & 0.93 \\
+Ker   & 1.00 & 1.00 & 0.79 & 0.99 & 0.93 \\
+LIME  & 0.79 & 0.79 & 1.00 & 0.77 & 0.63 \\
+Lev   & 0.99 & 0.99 & 0.77 & 1.00 & 0.95 \\
+Perm  & 0.93 & 0.93 & 0.63 & 0.95 & 1.00 \\
+\bottomrule
+\end{tabular}
+\end{subtable}
+\end{table}
+
+\subsection{Failed Attempts Worth Recording}
+No additional failed runs were recorded beyond the upstream \texttt{output/} skipping behavior and seeding caveats (unseeded Leverage SHAP and \texttt{XGBRegressor} calls in the reproduction scripts) documented in Section~8.
+
+\end{document}

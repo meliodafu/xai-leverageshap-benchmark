@@ -1,0 +1,259 @@
+\documentclass[aspectratio=169, 10pt]{beamer}
+
+\usetheme{Madrid}
+\usecolortheme{default}
+\setbeamertemplate{navigation symbols}{}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{hyperref}
+
+\graphicspath{{../03_final_report/figures/}{figures/}}
+
+\title[Leverage SHAP: Repro \& Churn Benchmark]{Reproducing Leverage SHAP and Benchmarking It on Telecom Customer Churn}
+\subtitle{XAI Course Project --- Final Presentation}
+\author{Erwan, Janvier, and Christ}
+\date{8 January 2027}
+
+\begin{document}
+
+% -----------------------------------------------------------------------------
+% SLIDE 1: Question & Context
+% -----------------------------------------------------------------------------
+\begin{frame}
+  \titlepage
+  \vspace{-0.5cm}
+  \begin{block}{Stakeholder Question (Business --- Telecom Churn)}
+    \centering
+    \emph{Which levers would reduce customer churn for a telecom operator?}
+  \end{block}
+\end{frame}
+
+% -----------------------------------------------------------------------------
+% SLIDE 2: Paper & Method
+% -----------------------------------------------------------------------------
+\begin{frame}{Selected Paper: Leverage SHAP (Musco \& Witter, ICLR 2025)}
+  \begin{columns}[T]
+    \begin{column}{0.58\textwidth}
+      \begin{itemize}
+        \item \textbf{Problem:} Exact Shapley values require $2^n$ coalition evaluations.
+        \item \textbf{Baseline idea:} Kernel SHAP approximates them via weighted regression on sampled coalitions.
+        \item \textbf{Contribution:} Leverage SHAP changes coalition sampling using \emph{leverage scores, paired sampling, and sampling without replacement}, with non-asymptotic guarantees.
+        \item \textbf{Code:} \href{https://github.com/rtealwitter/leverageshap}{\texttt{rtealwitter/leverageshap}} (MIT license, CPU-friendly).
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.38\textwidth}
+      \begin{block}{Why Ranked \#1?}
+        \begin{itemize}
+          \item Simplest reproduction (Kernel SHAP modification).
+          \item Tabular data, XGBoost on CPU.
+          \item MIT license confirmed.
+        \end{itemize}
+      \end{block}
+      \vspace{0.2cm}
+      \footnotesize
+      \textit{Other candidates considered:}
+      \begin{enumerate}
+        \item[\#2] PolySHAP (ICLR 2026)
+        \item[\#3] regressionMSR (NeurIPS 2025)
+      \end{enumerate}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% -----------------------------------------------------------------------------
+% SLIDE 3: Claims & Hypothesis
+% -----------------------------------------------------------------------------
+\begin{frame}{Target Claims \& Pre-Benchmark Hypothesis}
+  \begin{block}{Three Reproduced Claims}
+    \begin{enumerate}
+      \item \textbf{Claim 1:} At $m = 10n$ model evaluations, Leverage SHAP has lower mean relative squared $\ell_2$ error than optimized Kernel SHAP (\texttt{shap}).
+      \item \textbf{Claim 2:} This advantage holds for budgets from $5n$ to $160n$.
+      \item \textbf{Claim 3:} This advantage holds when Gaussian noise ($\sigma \le 0.1$) is added to model evaluations.
+    \end{enumerate}
+  \end{block}
+  \vspace{0.3cm}
+  \begin{alertblock}{Hypothesis (Stated Before Running the Benchmark)}
+    On \textbf{Iranian Churn} ($n=13$), Leverage SHAP will be \textbf{more accurate and more stable} than Kernel SHAP at equal budget (small gap at large budget since $2^{13} = 8{,}192$ coalitions). \textbf{TreeSHAP} will remain better and faster on trees; \textbf{LIME} will agree less with exact values.
+  \end{alertblock}
+\end{frame}
+
+% -----------------------------------------------------------------------------
+% SLIDE 4: Reproduction Results
+% -----------------------------------------------------------------------------
+\begin{frame}{Reproduction Results (5 Datasets, Seeds 0--2, CPU)}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \footnotesize
+      \textbf{Claim 1 ($m = 10n$, ratio Lev/Ker $<$ 1 favors Lev):}
+      \vspace{0.1cm}
+      \begin{tabular}{lcc}
+        \toprule
+        Dataset ($n$) & Paper Ratio & Ours Ratio \\
+        \midrule
+        California (8)    & 0.08 & 0.09 \\
+        Diabetes (10)     & 0.29 & 0.26 \\
+        Adult (12)        & 0.40 & 0.37 \\
+        NHANES (79)       & 0.71 & 0.63 \\
+        Communities (101) & 0.60 & 0.59 \\
+        \bottomrule
+      \end{tabular}
+      \vspace{0.25cm}
+      \begin{itemize}
+        \item \textbf{Claim 1:} \textcolor{green!50!black}{Reproduced} (all 5 datasets; 100 runs/seed offset, seeds 0--2).
+        \item \textbf{Claim 2:} \textcolor{green!50!black}{Reproduced} (ties at $1.00$ when budget saturates coalitions).
+        \item \textbf{Claim 3:} \textcolor{orange!80!black}{Partially reproduced} (4/5 datasets; tie on \emph{Adult} at $\sigma = 0.05, 0.1$ where error $\ge 1$).
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.50\textwidth}
+      \centering
+      \includegraphics[width=\textwidth]{fig1_error_vs_budget.jpeg}\\[-0.05cm]
+      {\tiny Error vs.\ budget ($5n$--$160n$, Claim 2)}\\[0.15cm]
+      \includegraphics[width=\textwidth]{fig2_error_vs_noise.jpeg}\\[-0.05cm]
+      {\tiny Error vs.\ noise $\sigma$ ($m=10n$, Claim 3)}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% -----------------------------------------------------------------------------
+% SLIDE 5: Benchmark Protocol
+% -----------------------------------------------------------------------------
+\begin{frame}{Benchmark Protocol: Iranian Churn (UCI ID 563)}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \textbf{Dataset \& Preprocessing}
+      \begin{itemize}
+        \item 3{,}150 raw rows, 13 features, 0 missing values.
+        \item 300 duplicates removed $\rightarrow$ \textbf{2{,}850 rows} (15.7\% churn before dedup).
+        \item Stratified 80/20 split, \textbf{seeds 0--4}.
+        \item $2^{13} = 8{,}192$ coalitions $\Rightarrow$ \textbf{exact Shapley} computable for both models.
+      \end{itemize}
+      \vspace{0.2cm}
+      \textbf{Model Performance (5 seeds, dedup)}
+      \footnotesize
+      \begin{tabular}{lccc}
+        \toprule
+        Model & AUC & F1 & Bal.\ Acc. \\
+        \midrule
+        XGBoost & $0.987 \pm .004$ & $0.870 \pm .023$ & $0.915 \pm .020$ \\
+        NN (MLP)& $0.988 \pm .004$ & $0.881 \pm .005$ & $0.926 \pm .016$ \\
+        \bottomrule
+      \end{tabular}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \textbf{Explainers Compared (\texttt{benchmark.py})}
+      \begin{itemize}
+        \item \textbf{Leverage SHAP} (\texttt{random\_state} passed) \& \textbf{Kernel SHAP} ($m = 10n = 130$)
+        \item \textbf{TreeSHAP} (XGB only, interventional, prob.)
+        \item \textbf{LIME} (regression, no discret.)
+        \item \textbf{Permutation importance} (AUC drop, 10 repeats)
+        \item \textbf{PDP / ICE} (100 test customers, 30-pt grid)
+      \end{itemize}
+      \vspace{0.2cm}
+      \textbf{Criteria Evaluated (50 customers/seed)}
+      \begin{itemize}
+        \item Relative \textbf{squared} $\ell_2$ error, deletion/insertion
+        \item Stability (seeds \& 1\% noise on $>$10-uniq.\ cols)
+        \item Spearman ($|\phi|$), top-3 overlap, 90\% mass
+        \item Time (\texttt{perf\_counter}), memory (\texttt{tracemalloc})
+        \item Planted feature: 100\% rank-1 (except Ker/LIME NN: 96.7\%)
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% -----------------------------------------------------------------------------
+% SLIDE 6: Benchmark Results
+% -----------------------------------------------------------------------------
+\begin{frame}{Benchmark Results: Accuracy, Speed \& Agreement}
+  \begin{columns}[T]
+    \begin{column}{0.53\textwidth}
+      \scriptsize
+      \begin{tabular}{lccccccc}
+        \toprule
+        & \multicolumn{3}{c}{NN} & \multicolumn{4}{c}{XGBoost} \\
+        \cmidrule(lr){2-4} \cmidrule(lr){5-8}
+        Metric & Ker & LIME & Lev & Ker & LIME & Lev & Tree \\
+        \midrule
+        Err.\ (med.) & .135 & .661 & .146 & .034 & 9.28 & .037 & .278 \\
+        Deletion     & .177 & .170 & .176 & .172 & .161 & .172 & .168 \\
+        Insertion    & .092 & .117 & .088 & .032 & .054 & .031 & .036 \\
+        Instab.\ (seed)& .98 & .10 & .86 & .32 & .19 & .33 & .00 \\
+        Spearman     & .68 & .69 & .67 & .84 & .56 & .85 & .97 \\
+        Top-3        & .74 & .66 & .72 & .93 & .53 & .92 & .88 \\
+        Time (ms)    & 7.01 & 9.63 & 5.04 & 12.2 & 12.7 & 9.34 & 0.15 \\
+        Mem.\ (MB)   & .228 & 6.49 & .199 & .111 & 3.38 & .078 & .002 \\
+        \bottomrule
+      \end{tabular}
+      \vspace{0.15cm}
+      \footnotesize
+      \begin{itemize}
+        \item No clear accuracy edge for Leverage SHAP over Kernel SHAP on churn (medians favor Kernel slightly).
+        \item Leverage SHAP is \textbf{28.1\% faster} on NN and \textbf{23.5\% faster} on XGB (mean over 5 seeds).
+        \item Global Spearman vs.\ exact: Kernel 1.00, Leverage 0.99, Tree 0.94, Perm.\ 0.84--0.93, LIME 0.69--0.79.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.45\textwidth}
+      \centering
+      \includegraphics[width=\textwidth]{fig5_agreement_matrix.png}\\[-0.05cm]
+      {\tiny Global Spearman agreement matrices}\\[0.15cm]
+      \includegraphics[width=0.92\textwidth]{fig3_deletion_insertion.jpeg}\\[-0.05cm]
+      {\tiny Deletion (top) \& insertion (bottom) curves}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% -----------------------------------------------------------------------------
+% SLIDE 7: Limitations, Challenges & Fairness
+% -----------------------------------------------------------------------------
+\begin{frame}{Limitations, Repository Challenges \& Fairness}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \textbf{Repository \& Reproduction Challenges}
+      \begin{itemize}
+        \item Pre-computed files shipped in \texttt{output/} cause benchmark to skip runs.
+        \item Paper-era estimators restored after repo simplification.
+        \item Leverage SHAP has its own RNG (\texttt{benchmark.py} passes \texttt{random\_state}; \texttt{reproduce.py} \& \texttt{claims23.py} omit it).
+        \item Dependencies mostly unpinned; 2026 fix for $\le 3n$ instability in \texttt{shapiq} PR \#603 not tested.
+        \item No author exchanges performed.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \textbf{Fairness, Bias \& Interpretation Limits}
+      \begin{itemize}
+        \item \emph{Age Group} ranks in the NN's top-4 features (PDP drops $\sim$0.35$\to$0); non-actionable, targeting risks discrimination.
+        \item Observational explanations $\ne$ causality (no proof interventions reduce churn).
+        \item Risk of misuse: neglecting unprofitable customers rather than retaining them.
+        \item Single Iranian operator, 1 year of data --- may not generalize.
+        \item Artifact: XGBoost exact value = 0 for \emph{Age} \& \emph{Tariff Plan}, yet samplers give $\sim$0.005.
+        \item LIME is \emph{stable yet unfaithful}.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% -----------------------------------------------------------------------------
+% SLIDE 8: Conclusion & Stakeholder Takeaway
+% -----------------------------------------------------------------------------
+\begin{frame}{Conclusion \& Key Takeaways}
+  \begin{block}{What Reproduced vs.\ What Did Not Transfer}
+    \begin{itemize}
+      \item \textbf{Reproduction:} Claims 1 and 2 reproduce across 5 datasets; Claim 3 partially reproduces (tie on \emph{Adult} at $\sigma = 0.05, 0.1$).
+      \item \textbf{Churn Benchmark:} Leverage SHAP matches Kernel SHAP in accuracy (no clear gain) while running \textbf{24--28\% faster}.
+      \item \textbf{Recommendation for $n=13$:} Use \textbf{exact Shapley values} for individual customer decisions ($10n$ sampling is unstable on NN: $0.86$--$0.98$).
+    \end{itemize}
+  \end{block}
+  \vspace{0.25cm}
+  \begin{exampleblock}{Stakeholder Answer (Telecom Retention)}
+    \begin{itemize}
+      \item Top predictive signals: \textbf{Frequency of use} (mean $|\phi|$: 0.075 XGB / 0.156 NN) and \textbf{Complaints} (0.052 XGB / 0.079 NN).
+      \item \emph{Charge amount} and \emph{tariff plan} contribute little (no support for price-based levers).
+      \item Not causal, commercial, financial, or legal advice.
+    \end{itemize}
+  \end{exampleblock}
+\end{frame}
+
+\end{document}

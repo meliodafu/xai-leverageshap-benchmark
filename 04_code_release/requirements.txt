@@ -1,0 +1,17 @@
+# Tested on Python 3.14.3 (64-bit, Windows)
+# Core pinned dependencies:
+numpy==2.4.4
+pandas==3.0.2
+scipy==1.17.1
+scikit-learn==1.8.0
+shap==0.54.1
+xgboost==2.0.3
+lime==0.2.0.1
+
+# Additional packages used in train.py and benchmark.py:
+joblib
+matplotlib
+ucimlrepo  # optional: only needed when running train.py without --csv
+
+# Optional upstream reference (2026 fix for <= 3n budget instability, not tested here):
+# shapiq  # see https://github.com/mmschlk/shapiq/pull/603

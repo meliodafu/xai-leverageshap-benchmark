@@ -1,0 +1,139 @@
+# Experimental configuration for Leverage SHAP reproduction and Iranian Churn benchmark
+
+upstream_repository:
+  url: "https://github.com/rtealwitter/leverageshap"
+  license: "MIT"
+  recorded_commit_prefix: "9702c2cc6386e13fca20b9c"
+  full_commit_sha1: "9702c2cc6386e13fca20b9caeb8747dedf253cef"
+  team_fork_url: "https://github.com/meliodafu/xai-leverageshap-benchmark"
+
+environment:
+  os: "Windows (PowerShell)"
+  python: "3.14.3 (pythoncore-3.14-64)"
+  gpu_used: false
+
+reproduction:
+  scripts:
+    claim1: "reproduce.py"
+    claims2_and_3: "claims23.py"
+  datasets:
+    California: 8
+    Diabetes: 10
+    Adult: 12
+    NHANES: 79
+    Communities: 101
+  omitted_paper_datasets:
+    - IRIS
+    - Correlated
+    - Independent
+  model:
+    type: "xgboost.XGBRegressor"
+    n_estimators: 100
+    max_depth: 4
+    random_state_passed: false
+  ground_truth: "ls.estimators['Tree SHAP'] (budget arg 10*n)"
+  seed_offsets: [0, 1, 2]
+  runs_per_seed_offset: 100
+  per_run_seed_formula: "seed * 100000 + run * 100"
+  claims23_numpy_seed: "np.random.seed(s + 1) before each estimator call"
+  claims23_noise_wrapper: "ls.NoisyModel(model, sigma)"
+  leverage_shap_random_state_passed: false  # reproduce.py line 28 and claims23.py line 41 do not pass random_state
+  claim1_budget_multiplier: 10
+  claim2_budget_multipliers: [5, 10, 20, 40, 80, 160]
+  claim3_noise_sigmas: [0.0005, 0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0]
+
+benchmark:
+  domain: business
+  scripts:
+    training: "train.py"
+    benchmark_and_figures_F3_to_F6: "benchmark.py"
+  dataset:
+    name: "Iranian Churn"
+    uci_id: 563
+    url: "https://archive.ics.uci.edu/dataset/563/iranian+churn+dataset"
+    features:
+      - "Call Failure"
+      - "Complains"
+      - "Subscription Length"
+      - "Charge Amount"
+      - "Seconds of Use"
+      - "Frequency of use"
+      - "Frequency of SMS"
+      - "Distinct Called Numbers"
+      - "Age Group"
+      - "Tariff Plan"
+      - "Status"
+      - "Age"
+      - "Customer Value"
+    raw_rows: 3150
+    duplicate_rows_removed: 300
+    deduplicated_rows: 2850
+    missing_values: 0
+    churn_rate_before_dedup: 0.157
+  split:
+    strategy: "train_test_split(test_size=0.2, stratify=y, random_state=seed)"
+    seeds: [0, 1, 2, 3, 4]
+  models:
+    xgboost:
+      class: "xgboost.XGBClassifier"
+      n_estimators: 100
+      max_depth: 4
+      random_state: "seed (0..4)"
+    mlp:
+      class: "make_pipeline(StandardScaler(), MLPClassifier(...))"
+      hidden_layer_sizes: [64, 32]
+      max_iter: 1000
+      random_state: "seed (0..4)"
+  explainers:
+    exact_coalitions: 8192  # 2^13
+    leverage_shap:
+      budget_m: 130  # 10 * n
+      random_state_passed: true  # benchmark.py line 61
+    kernel_shap:
+      key: "Optimized Kernel SHAP"
+      budget_m: 130  # 10 * n
+      rng: "np.random.seed(s)"
+    treeshap:
+      models: ["XGBoost"]
+      feature_perturbation: "interventional"
+      model_output: "probability"
+    lime:
+      mode: "regression"
+      discretize_continuous: false
+      conversion: "coef * (x - mean) / (std + 1e-12)"
+      init_random_state: "seed (0..4)"
+      per_call_rng: "lime.random_state.seed(s)"
+    permutation_importance:
+      scoring: "AUC drop on X_test, y_test"
+      n_repeats: 10
+      rng: "np.random.default_rng(seed)"
+  evaluation:
+    customers_per_seed: 50
+    customer_selection_rng: "np.random.default_rng(seed).choice(..., replace=False)"
+    main_and_perturbed_seed_formula: "1000 + j"
+    alternate_stability_seed_formula: "9000 + j"
+    memory_warmup_seed: 1
+    error_formula: "((phi - exact)**2).sum() / ((exact**2).sum() + 1e-12)  # squared relative l2!"
+    stability_formula: "||phi - phi_alt||_2 / (||phi||_2 + 1e-12)"
+    continuous_feature_rule: "X_train.nunique() > 10"
+    perturbation_noise: "Normal(0, 0.01 * std) on continuous features"
+    spearman_on: "abs(phi) vs abs(exact)"
+    top_k: 3
+    complexity_mass_threshold: 0.90
+    pdp_ice:
+      model_seed: 0
+      sample_size: 100
+      sample_random_state: 0
+      quantile_grid_points: 30
+    f6_random_customers:
+      model_seed: 0
+      selection_rng_seed: 123
+      n_customers: 5
+      explainer_seed: 1
+    planted_feature_test:
+      model_seed: 0
+      rng_seed: 0
+      distribution: "Normal(0, 1)"
+      churn_rule: "plantee > 1.0 forces y = 1"
+      n_positive_customers: 30
+      explainer_seed: 1
